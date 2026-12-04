@@ -117,7 +117,7 @@ function Home({ data, setData, go }: { data: Data; setData: SetData; go: (v: Vie
           }}
           className="flex gap-2"
         >
-          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Deck name, e.g. COMPX102 test 2" maxLength={80} className="h-11 flex-1 rounded-lg border border-line bg-card px-3" />
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Deck name, e.g. Biology 101 test 2" maxLength={80} className="h-11 flex-1 rounded-lg border border-line bg-card px-3" />
           <button className={primary}>Create</button>
         </form>
       ) : (
