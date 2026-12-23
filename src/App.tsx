@@ -1,14 +1,36 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { isNew, mastery, newCard, preview, queue, review, type Card, type Grade } from './lib/srs';
-import { dayKey, download, SAMPLE, streak, useData, validate, type Data, type Deck } from './lib/store';
-import { checkAnswer, choices, parseCards, shuffle } from './lib/text';
+import { forecast, isNew, isTrouble, mastery, newCard, preview, type Card, type Grade } from './lib/srs';
+import { answerCard, dayKey, daysToTest, download, isDay, newLeft, SAMPLE, session, streak, testStart, useData, validate, type Data, type Deck } from './lib/store';
+import { checkAnswer, choices, codeParts, exportCards, parseCards, shuffle, withoutRepeats, type Pair } from './lib/text';
 
-type View = { name: 'home' } | { name: 'study'; deckId: string } | { name: 'test'; deckId: string } | { name: 'deck'; deckId: string } | { name: 'settings' };
+type View = { name: 'home' } | { name: 'study'; deckId: string } | { name: 'studyAll' } | { name: 'test'; deckId: string } | { name: 'deck'; deckId: string } | { name: 'settings' };
 type SetData = ReturnType<typeof useData>[1];
 
 const btn = 'h-11 rounded-lg px-4 font-medium';
 const primary = `${btn} bg-accent text-paper font-semibold`;
 const ghost = `${btn} border border-line hover:border-accent`;
+
+/** Card text, with `code` and ``` blocks set as code. */
+function Text({ children, className = '' }: { children: string; className?: string }) {
+  return (
+    <div className={`break-words whitespace-pre-line ${className}`}>
+      {codeParts(children).map((p, i) =>
+        p.kind === 'text' ? (
+          p.text
+        ) : p.kind === 'code' ? (
+          <code key={i} className="rounded bg-paper px-1.5 py-0.5 font-mono text-[0.9em]">
+            {p.text}
+          </code>
+        ) : (
+          <pre key={i} className="my-2 overflow-x-auto rounded-lg bg-paper p-3 text-left font-mono text-sm whitespace-pre">
+            {p.text}
+          </pre>
+        ),
+      )}
+    </div>
+  );
+}
+const testText = (n: number | null) => (n === null ? '' : n === 0 ? 'Test today' : n === 1 ? 'Test tomorrow' : `Test in ${n} days`);
 
 export function App() {
   const [data, setData] = useData();
@@ -24,27 +46,23 @@ export function App() {
           Recall
         </button>
         {view.name === 'home' ? (
-          <button onClick={() => setView({ name: 'settings' })} className="text-sm text-muted hover:text-ink">
+          <button onClick={() => setView({ name: 'settings' })} className="h-11 px-2 text-sm text-muted hover:text-ink">
             Settings
           </button>
         ) : (
-          <button onClick={() => setView({ name: 'home' })} className="text-sm text-muted hover:text-ink">
+          <button onClick={() => setView({ name: 'home' })} className="h-11 px-2 text-sm text-muted hover:text-ink">
             ← All decks
           </button>
         )}
       </header>
       {view.name === 'home' && <Home data={data} setData={setData} go={setView} />}
-      {view.name === 'study' && deck && <Study deck={deck} data={data} setData={setData} done={() => setView({ name: 'home' })} />}
+      {view.name === 'study' && deck && <Study deckId={deck.id} data={data} setData={setData} done={() => setView({ name: 'home' })} />}
+      {view.name === 'studyAll' && <Study deckId={null} data={data} setData={setData} done={() => setView({ name: 'home' })} />}
       {view.name === 'test' && deck && <Test deck={deck} data={data} setData={setData} done={() => setView({ name: 'home' })} />}
       {view.name === 'deck' && deck && <DeckEditor deck={deck} data={data} setData={setData} gone={() => setView({ name: 'home' })} go={setView} />}
       {view.name === 'settings' && <Settings data={data} setData={setData} />}
     </div>
   );
-}
-
-function newLeft(data: Data, deckId: string) {
-  const used = data.newToday.day === dayKey() ? (data.newToday.byDeck[deckId] ?? 0) : 0;
-  return Math.max(0, data.settings.newPerDay - used);
 }
 
 function Home({ data, setData, go }: { data: Data; setData: SetData; go: (v: View) => void }) {
@@ -53,6 +71,8 @@ function Home({ data, setData, go }: { data: Data; setData: SetData; go: (v: Vie
   const [name, setName] = useState('');
   const today = data.log[dayKey()] ?? 0;
   const days = streak(data.log);
+  const all = session(data, null, now).length;
+  const ahead = forecast(data.cards, 7, now);
   const create = (n: string, text?: string) => {
     const deck: Deck = { id: crypto.randomUUID(), name: n, created: Date.now() };
     const cards = text ? parseCards(text).cards.map((p) => newCard(deck.id, p.front, p.back)) : [];
@@ -78,6 +98,11 @@ function Home({ data, setData, go }: { data: Data; setData: SetData; go: (v: Vie
           </button>
         </div>
       )}
+      {data.decks.length > 1 && all > 0 && (
+        <button onClick={() => go({ name: 'studyAll' })} className={primary}>
+          Study everything ({all})
+        </button>
+      )}
       <ul className="grid gap-3 sm:grid-cols-2">
         {data.decks.map((d) => {
           const cards = data.cards.filter((c) => c.deckId === d.id);
@@ -87,7 +112,8 @@ function Home({ data, setData, go }: { data: Data; setData: SetData; go: (v: Vie
           return (
             <li key={d.id} className="flex flex-col rounded-xl border border-line bg-card p-4">
               <button onClick={() => go({ name: 'deck', deckId: d.id })} className="text-left">
-                <h3 className="font-semibold">{d.name}</h3>
+                <h3 className="font-semibold">{d.name || 'Untitled'}</h3>
+                {daysToTest(d, now) !== null && <p className="text-sm font-medium text-late">{testText(daysToTest(d, now))}</p>}
                 <p className="text-sm text-muted">
                   {cards.length} cards · <span className={due ? 'font-medium text-accent' : ''}>{due} due</span> · {fresh} new
                 </p>
@@ -117,7 +143,7 @@ function Home({ data, setData, go }: { data: Data; setData: SetData; go: (v: Vie
           }}
           className="flex gap-2"
         >
-          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Deck name, e.g. Biology 101 test 2" maxLength={80} className="h-11 flex-1 rounded-lg border border-line bg-card px-3" />
+          <input autoFocus aria-label="Deck name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Deck name, e.g. Biology 101 test 2" maxLength={80} className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-card px-3" />
           <button className={primary}>Create</button>
         </form>
       ) : (
@@ -125,37 +151,58 @@ function Home({ data, setData, go }: { data: Data; setData: SetData; go: (v: Vie
           + New deck
         </button>
       )}
+      {ahead.some(Boolean) && (
+        <section className="rounded-xl border border-line bg-card p-4">
+          <h2 className="font-semibold">Coming up</h2>
+          <ul className="mt-3 grid grid-cols-7 gap-2 text-center text-xs text-muted">
+            {ahead.map((n, i) => (
+              <li key={i}>
+                <span className="flex h-20 items-end">
+                  <span className="w-full rounded bg-accent" style={{ height: `${(n / Math.max(...ahead)) * 100}%`, minHeight: n ? 4 : 0 }} />
+                </span>
+                <span className="mt-1 block font-medium text-ink">{n}</span>
+                {i === 0 ? 'Today' : new Date(now + i * 86_400_000).toLocaleDateString(undefined, { weekday: 'short' })}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
 
-function Study({ deck, data, setData, done }: { deck: Deck; data: Data; setData: SetData; done: () => void }) {
+function Study({ deckId, data, setData, done }: { deckId: string | null; data: Data; setData: SetData; done: () => void }) {
   // The queue is fixed when the session starts; cards answered "again" come back at the end.
-  const [order, setOrder] = useState<string[]>(() => queue(data.cards.filter((c) => c.deckId === deck.id), Date.now(), newLeft(data, deck.id)).map((c) => c.id));
+  const [order, setOrder] = useState<string[]>(() => session(data, deckId).map((c) => c.id));
   const [shown, setShown] = useState(false);
   const [count, setCount] = useState(0);
+  const [editing, setEditing] = useState(false);
+  const [last, setLast] = useState<{ card: Card; order: string[]; log: Data['log']; newToday: Data['newToday'] } | null>(null);
   const card = data.cards.find((c) => c.id === order[0]);
+  const deck = data.decks.find((d) => d.id === (card?.deckId ?? deckId));
   const answer = (g: Grade) => {
     if (!card) return;
     const now = Date.now();
-    const next = review(card, g, now);
-    const today = dayKey(now);
-    setData((d) => ({
-      ...d,
-      cards: d.cards.map((c) => (c.id === card.id ? next : c)),
-      log: { ...d.log, [today]: (d.log[today] ?? 0) + 1 },
-      newToday: isNew(card)
-        ? { day: today, byDeck: { ...(d.newToday.day === today ? d.newToday.byDeck : {}), [deck.id]: ((d.newToday.day === today ? d.newToday.byDeck[deck.id] : 0) ?? 0) + 1 } }
-        : d.newToday,
-    }));
+    const next = answerCard(data, card.id, g, now).cards.find((c) => c.id === card.id)!;
+    setLast({ card, order, log: data.log, newToday: data.newToday });
+    setData((d) => answerCard(d, card.id, g, now));
     // still learning (due within the hour): see it again this session
     setOrder((o) => (next.due - now < 3_600_000 ? [...o.slice(1), card.id] : o.slice(1)));
     setShown(false);
     setCount((n) => n + 1);
   };
+  const undo = () => {
+    if (!last) return;
+    setData((d) => ({ ...d, cards: d.cards.map((c) => (c.id === last.card.id ? last.card : c)), log: last.log, newToday: last.newToday }));
+    setOrder(last.order);
+    setCount((n) => n - 1);
+    setShown(true);
+    setLast(null);
+  };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'z' || e.key === 'u') return undo();
       if (!shown && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault();
         setShown(true);
@@ -174,10 +221,17 @@ function Study({ deck, data, setData, done }: { deck: Deck; data: Data; setData:
     return (
       <div className="rounded-2xl border border-line bg-card p-8 text-center">
         <h2 className="text-xl font-semibold">Done for now</h2>
-        <p className="mt-2 text-muted">{count ? `${count} answers in ${deck.name}. Come back tomorrow for the next ones.` : 'Nothing is due in this deck.'}</p>
-        <button onClick={done} className={`${primary} mt-5`}>
-          Back to decks
-        </button>
+        <p className="mt-2 text-muted">{count ? `${count} answer${count === 1 ? '' : 's'}${deckId && deck ? ` in ${deck.name}` : ''}. Come back tomorrow for the next ones.` : 'Nothing is due.'}</p>
+        <div className="mt-5 flex justify-center gap-2">
+          <button onClick={done} className={primary}>
+            Back to decks
+          </button>
+          {last && (
+            <button onClick={undo} className={ghost}>
+              Undo last answer
+            </button>
+          )}
+        </div>
       </div>
     );
   const grades: { g: Grade; label: string; key: string }[] = [
@@ -188,15 +242,39 @@ function Study({ deck, data, setData, done }: { deck: Deck; data: Data; setData:
   ];
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted">
-        {deck.name} · {order.length} left{isNew(card) && ' · new card'}
-      </p>
+      <div className="flex min-h-11 items-center justify-between gap-3 text-sm text-muted">
+        <p>
+          {deck?.name} · {order.length} left{isNew(card) && ' · new card'}
+        </p>
+        <span className="flex shrink-0">
+          {last && (
+            <button onClick={undo} className="h-11 px-2 hover:text-ink">
+              Undo
+            </button>
+          )}
+          <button onClick={() => setEditing(true)} className="h-11 px-2 hover:text-ink">
+            Edit
+          </button>
+        </span>
+      </div>
+      {editing && (
+        <CardForm
+          key={card.id}
+          card={card}
+          onSave={(p) => {
+            setData((d) => ({ ...d, cards: d.cards.map((x) => (x.id === card.id ? { ...x, ...p } : x)) }));
+            setEditing(false);
+          }}
+          onCancel={() => setEditing(false)}
+        />
+      )}
       <div className="flex min-h-72 flex-col justify-center rounded-2xl border border-line bg-card p-6 text-center sm:p-10">
-        <p className="text-xl whitespace-pre-line sm:text-2xl">{card.front}</p>
+        <Text className="text-xl sm:text-2xl">{card.front}</Text>
         {shown && (
           <>
+            {isTrouble(card) && <p className="mt-4 text-sm text-late">You often miss this one. Try rewording it, or splitting it into two cards.</p>}
             <hr className="my-6 border-line" />
-            <p className="text-lg whitespace-pre-line text-accent sm:text-xl">{card.back}</p>
+            <Text className="text-lg text-accent sm:text-xl">{card.back}</Text>
           </>
         )}
       </div>
@@ -210,7 +288,7 @@ function Study({ deck, data, setData, done }: { deck: Deck; data: Data; setData:
             <button key={g} onClick={() => answer(g)} className={`${btn} flex h-auto flex-col items-center py-2 ${g === 'again' ? 'border border-late/40 text-late' : g === 'good' ? 'bg-accent text-paper' : 'border border-line'}`}>
               <span className="font-semibold">{label}</span>
               <span className="text-xs opacity-75">
-                {preview(card, g)}
+                {preview(card, g, undefined, testStart(deck))}
                 <span className="hidden sm:inline"> · {key}</span>
               </span>
             </button>
@@ -237,6 +315,10 @@ function Test({ deck, data, setData, done }: { deck: Deck; data: Data; setData: 
   const [feedback, setFeedback] = useState<{ ok: boolean; close?: boolean; given: string } | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
+  const missed = (id: string, wrong: boolean) =>
+    // a wrong answer is due again now; new cards are still on their way anyway
+    setData((d) => ({ ...d, cards: d.cards.map((c) => (c.id === id && !isNew(c) ? { ...c, due: wrong ? Math.min(c.due, Date.now()) : dues.current.get(id) ?? c.due } : c)) }));
+  const dues = useRef(new Map<string, number>());
   const start = (n: number, mode: 'choice' | 'typed' | 'mixed') => {
     const backs = cards.map((c) => c.back);
     // the weakest cards first, then random
@@ -250,6 +332,10 @@ function Test({ deck, data, setData, done }: { deck: Deck; data: Data; setData: 
         return { card, kind: kind === 'choice' && backs.length < 2 ? 'typed' : kind, options: choices(card.back, backs) };
       }),
     );
+    setI(0);
+    setResults([]);
+    setTyped('');
+    setFeedback(null);
     setSetup({ n, mode });
   };
   const q = qs[i];
@@ -259,6 +345,16 @@ function Test({ deck, data, setData, done }: { deck: Deck; data: Data; setData: 
     const ok = verdict !== 'wrong';
     setFeedback({ ok, close: verdict === 'close', given });
     setResults((r) => [...r, { q, given, ok }]);
+    dues.current.set(q.card.id, q.card.due);
+    if (!ok) missed(q.card.id, true);
+  };
+  /** Marked by a machine, so you have the last word. */
+  const overrule = () => {
+    if (!q || !feedback) return;
+    const ok = !feedback.ok;
+    setFeedback({ ...feedback, ok, close: false });
+    setResults((r) => [...r.slice(0, -1), { q, given: feedback.given, ok }]);
+    missed(q.card.id, !ok);
   };
   const next = () => {
     setFeedback(null);
@@ -307,8 +403,8 @@ function Test({ deck, data, setData, done }: { deck: Deck; data: Data; setData: 
             <ul className="mt-3 divide-y divide-line">
               {wrong.map(({ q: w, given }) => (
                 <li key={w.card.id} className="py-3">
-                  <p className="font-medium whitespace-pre-line">{w.card.front}</p>
-                  <p className="text-sm text-accent">{w.card.back}</p>
+                  <Text className="font-medium">{w.card.front}</Text>
+                  <Text className="text-sm text-accent">{w.card.back}</Text>
                   {given && <p className="text-sm text-late line-through">{given}</p>}
                 </li>
               ))}
@@ -317,12 +413,7 @@ function Test({ deck, data, setData, done }: { deck: Deck; data: Data; setData: 
         )}
         <div className="flex gap-2">
           <button
-            onClick={() => {
-              const ids = new Set(wrong.map((w) => w.q.card.id));
-              // wrong answers are due again now (learnt cards keep their place in learning)
-              setData((d) => ({ ...d, cards: d.cards.map((c) => (ids.has(c.id) && !isNew(c) ? { ...c, due: Date.now() } : c)) }));
-              done();
-            }}
+            onClick={done}
             className={primary}
           >
             Finish
@@ -347,7 +438,7 @@ function Test({ deck, data, setData, done }: { deck: Deck; data: Data; setData: 
         <div className="h-1.5 rounded-full bg-accent transition-all" style={{ width: `${(i / qs.length) * 100}%` }} />
       </div>
       <div className="rounded-2xl border border-line bg-card p-6 sm:p-8">
-        <p className="text-xl whitespace-pre-line">{q.card.front}</p>
+        <Text className="text-xl">{q.card.front}</Text>
       </div>
       {q.kind === 'choice' ? (
         <div className="grid gap-2 sm:grid-cols-2">
@@ -355,7 +446,7 @@ function Test({ deck, data, setData, done }: { deck: Deck; data: Data; setData: 
             const state = !feedback ? '' : o === q.card.back ? 'border-accent bg-accent-soft' : o === feedback.given ? 'border-late bg-late-soft' : 'opacity-50';
             return (
               <button key={o} disabled={!!feedback} onClick={() => submit(o)} className={`min-h-12 rounded-lg border border-line bg-card px-4 py-3 text-left whitespace-pre-line ${state}`}>
-                {o}
+                <Text>{o}</Text>
               </button>
             );
           })}
@@ -369,19 +460,26 @@ function Test({ deck, data, setData, done }: { deck: Deck; data: Data; setData: 
           }}
           className="flex gap-2"
         >
-          <input ref={input} autoFocus value={typed} disabled={!!feedback} onChange={(e) => setTyped(e.target.value)} placeholder="Your answer" className="h-12 flex-1 rounded-lg border border-line bg-card px-3 text-lg" />
+          <input ref={input} autoFocus value={typed} disabled={!!feedback} onChange={(e) => setTyped(e.target.value)} aria-label="Your answer" autoComplete="off" autoCapitalize="off" spellCheck={false} placeholder="Your answer" className="h-12 min-w-0 flex-1 rounded-lg border border-line bg-card px-3 text-lg" />
           {!feedback && <button className={primary}>Check</button>}
         </form>
       )}
       {feedback && (
         <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl p-4 ${feedback.ok ? 'bg-accent-soft' : 'bg-late-soft'}`}>
-          <p>
+          <div role="status" className="min-w-0">
             <span className={`font-semibold ${feedback.ok ? 'text-accent' : 'text-late'}`}>{feedback.ok ? (feedback.close ? 'Right (check the spelling)' : 'Right') : 'Not quite'}</span>
-            {(!feedback.ok || feedback.close) && <span className="block whitespace-pre-line">Answer: {q.card.back}</span>}
-          </p>
-          <button autoFocus onClick={next} className={primary}>
-            {i + 1 === qs.length ? 'See results' : 'Next'}
-          </button>
+            {(!feedback.ok || feedback.close) && <Text>{`Answer: ${q.card.back}`}</Text>}
+          </div>
+          <span className="flex gap-2">
+            {q.kind === 'typed' && (
+              <button onClick={overrule} className={ghost}>
+                {feedback.ok ? 'Mark it wrong' : 'I was right'}
+              </button>
+            )}
+            <button autoFocus onClick={next} className={primary}>
+              {i + 1 === qs.length ? 'See results' : 'Next'}
+            </button>
+          </span>
         </div>
       )}
     </div>
@@ -395,10 +493,14 @@ function DeckEditor({ deck, data, setData, gone, go }: { deck: Deck; data: Data;
   const [paste, setPaste] = useState('');
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
+  const [only, setOnly] = useState<'all' | 'due' | 'new' | 'trouble'>('all');
   const parsed = useMemo(() => parseCards(paste), [paste]);
   const now = Date.now();
+  const fresh = withoutRepeats(parsed.cards, cards);
+  const repeats = parsed.cards.length - fresh.length;
+  const flipped = withoutRepeats(cards.map((c) => ({ front: c.back, back: c.front })), cards);
   const add = (pairs: { front: string; back: string }[]) => setData((d) => ({ ...d, cards: [...d.cards, ...pairs.map((p) => newCard(deck.id, p.front, p.back))] }));
-  const shown = cards.filter((c) => `${c.front} ${c.back}`.toLowerCase().includes(q.toLowerCase()));
+  const shown = cards.filter((c) => (only === 'all' || (only === 'new' ? isNew(c) : only === 'due' ? !isNew(c) && c.due <= now : isTrouble(c))) && `${c.front} ${c.back}`.toLowerCase().includes(q.toLowerCase()));
   return (
     <div className="space-y-6">
       <input
@@ -407,6 +509,20 @@ function DeckEditor({ deck, data, setData, gone, go }: { deck: Deck; data: Data;
         aria-label="Deck name"
         className="w-full rounded-lg bg-transparent py-1 text-2xl font-semibold outline-none focus:bg-card"
       />
+      <label className="flex flex-wrap items-center gap-3 text-sm font-medium">
+        Test on
+        <input
+          type="date"
+          value={deck.test ?? ''}
+          min={dayKey()}
+          onChange={(e) => {
+            const v = e.target.value;
+            setData((d) => ({ ...d, decks: d.decks.map((x) => (x.id === deck.id ? { ...x, test: isDay(v) ? v : undefined } : x)) }));
+          }}
+          className="h-11 rounded-lg border border-line bg-card px-3"
+        />
+        <span className="font-normal text-muted">{daysToTest(deck, now) === null ? "Optional: you'll see every card before it" : `${testText(daysToTest(deck, now))}: ${newLeft(data, deck.id, now)} new cards left today to be ready`}</span>
+      </label>
       {cards.length > 0 && (
         <div className="flex gap-2">
           <button onClick={() => go({ name: 'study', deckId: deck.id })} className={primary}>
@@ -430,82 +546,85 @@ function DeckEditor({ deck, data, setData, gone, go }: { deck: Deck; data: Data;
           className="space-y-3 rounded-xl border border-line bg-card p-4"
         >
           <h3 className="font-semibold">Add a card</h3>
-          <textarea value={front} onChange={(e) => setFront(e.target.value)} rows={2} placeholder="Question" className="w-full rounded-lg border border-line bg-paper p-3" />
-          <textarea value={back} onChange={(e) => setBack(e.target.value)} rows={2} placeholder="Answer (for typed tests, separate other right answers with /)" className="w-full rounded-lg border border-line bg-paper p-3" />
+          <textarea aria-label="Question" value={front} onChange={(e) => setFront(e.target.value)} rows={2} placeholder="Question" className="w-full rounded-lg border border-line bg-paper p-3" />
+          <textarea aria-label="Answer" value={back} onChange={(e) => setBack(e.target.value)} rows={2} placeholder="Answer (for typed tests, separate other right answers with /)" className="w-full rounded-lg border border-line bg-paper p-3" />
           <button className={primary}>Add</button>
         </form>
         <div className="space-y-3 rounded-xl border border-line bg-card p-4">
           <h3 className="font-semibold">Paste notes</h3>
           <textarea
+            aria-label="Notes"
             value={paste}
             onChange={(e) => setPaste(e.target.value)}
             rows={5}
-            placeholder={'question :: answer\nQ: question  then  A: answer\n## heading  then the answer below\nor two columns copied from a spreadsheet'}
+            placeholder={'question :: answer\nQ: question  then  A: answer\n## heading  then the answer below\nThe {{missing word}} in a sentence\nor two columns copied from a spreadsheet'}
             className="w-full rounded-lg border border-line bg-paper p-3 font-mono text-sm"
           />
           <div className="flex items-center gap-3">
             <button
-              disabled={!parsed.cards.length}
+              disabled={!fresh.length}
               onClick={() => {
-                add(parsed.cards);
+                add(fresh);
                 setPaste('');
               }}
               className={`${primary} disabled:opacity-40`}
             >
-              Add {parsed.cards.length || ''} cards
+              Add {fresh.length || ''} card{fresh.length === 1 ? '' : 's'}
             </button>
-            {paste && <span className="text-sm text-muted">{parsed.skipped ? `${parsed.skipped} lines didn't look like a card` : 'All lines understood'}</span>}
+            {paste && <span className="text-sm text-muted">{[parsed.skipped ? `${parsed.skipped} line${parsed.skipped === 1 ? '' : 's'} didn't look like a card` : '', repeats ? `${repeats} already here` : ''].filter(Boolean).join(' · ') || 'All lines understood'}</span>}
           </div>
         </div>
       </div>
       <section>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">{cards.length} cards</h3>
-          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search cards" className="h-10 rounded-lg border border-line bg-card px-3" />
+          <div className="flex flex-wrap gap-2">
+            <select aria-label="Show" value={only} onChange={(e) => setOnly(e.target.value as typeof only)} className="h-11 rounded-lg border border-line bg-card px-2">
+              <option value="all">All cards</option>
+              <option value="due">Due</option>
+              <option value="new">New</option>
+              <option value="trouble">Often missed</option>
+            </select>
+            <input type="search" aria-label="Search cards" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search cards" className="h-11 rounded-lg border border-line bg-card px-3" />
+          </div>
         </div>
         <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-card">
           {shown.map((c) =>
             editing === c.id ? (
-              <li key={c.id} className="space-y-2 p-3">
-                <textarea defaultValue={c.front} id={`f-${c.id}`} rows={2} className="w-full rounded-lg border border-line bg-paper p-2" />
-                <textarea defaultValue={c.back} id={`b-${c.id}`} rows={2} className="w-full rounded-lg border border-line bg-paper p-2" />
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => {
-                      const f = (document.getElementById(`f-${c.id}`) as HTMLTextAreaElement).value.trim();
-                      const b = (document.getElementById(`b-${c.id}`) as HTMLTextAreaElement).value.trim();
-                      if (f && b) setData((d) => ({ ...d, cards: d.cards.map((x) => (x.id === c.id ? { ...x, front: f, back: b } : x)) }));
-                      setEditing(null);
-                    }}
-                    className={primary}
-                  >
-                    Save
-                  </button>
-                  <button onClick={() => setEditing(null)} className={ghost}>
-                    Cancel
-                  </button>
-                  <button onClick={() => setData((d) => ({ ...d, cards: d.cards.filter((x) => x.id !== c.id) }))} className={`${btn} ml-auto text-late`}>
-                    Delete
-                  </button>
-                </div>
+              <li key={c.id} className="p-3">
+                <CardForm
+                  card={c}
+                  onSave={(p) => {
+                    setData((d) => ({ ...d, cards: d.cards.map((x) => (x.id === c.id ? { ...x, ...p } : x)) }));
+                    setEditing(null);
+                  }}
+                  onCancel={() => setEditing(null)}
+                  onDelete={() => confirm('Delete this card?') && setData((d) => ({ ...d, cards: d.cards.filter((x) => x.id !== c.id) }))}
+                />
               </li>
             ) : (
               <li key={c.id}>
                 <button onClick={() => setEditing(c.id)} className="grid w-full gap-1 px-4 py-3 text-left sm:grid-cols-[1fr_1fr_auto] sm:gap-4">
-                  <span className="whitespace-pre-line">{c.front}</span>
-                  <span className="whitespace-pre-line text-muted">{c.back}</span>
-                  <span className="text-xs text-muted">{isNew(c) ? 'New' : c.due <= now ? 'Due' : `In ${Math.max(1, Math.round((c.due - now) / 86_400_000))}d`}</span>
+                  <Text>{c.front}</Text>
+                  <Text className="text-muted">{c.back}</Text>
+                  <span className="text-xs whitespace-nowrap text-muted">{isNew(c) ? 'New' : c.due <= now ? 'Due' : `In ${Math.max(1, Math.round((c.due - now) / 86_400_000))}d`}</span>
                 </button>
               </li>
             ),
           )}
         </ul>
+        {cards.length > 0 && shown.length === 0 && <p className="mt-2 text-muted">No cards match.</p>}
         {cards.length === 0 && <p className="mt-2 text-muted">No cards yet. Add one above or paste your notes.</p>}
       </section>
       <div className="flex flex-wrap gap-2 border-t border-line pt-4">
-        <button onClick={() => download(`${deck.name}.txt`, cards.map((c) => `${c.front.replace(/\n/g, ' ')} :: ${c.back.replace(/\n/g, ' ')}`).join('\n'), 'text/plain')} className={ghost}>
+        <button onClick={() => download(`${deck.name}.txt`, exportCards(cards), 'text/plain')} className={ghost}>
           Export as text
         </button>
+        {flipped.length > 0 && (
+          <button onClick={() => confirm(`Add ${flipped.length} cards that ask for the question from the answer?`) && add(flipped)} className={ghost}>
+            Learn both ways
+          </button>
+        )}
         <button
           onClick={() => {
             if (!confirm(`Reset progress for all ${cards.length} cards? They'll all be new again.`)) return;
@@ -530,6 +649,37 @@ function DeckEditor({ deck, data, setData, gone, go }: { deck: Deck; data: Data;
   );
 }
 
+function CardForm({ card, onSave, onCancel, onDelete }: { card: Card; onSave: (p: Pair) => void; onCancel: () => void; onDelete?: () => void }) {
+  const [front, setFront] = useState(card.front);
+  const [back, setBack] = useState(card.back);
+  const area = 'w-full rounded-lg border border-line bg-paper p-2';
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (front.trim() && back.trim()) onSave({ front: front.trim(), back: back.trim() });
+      }}
+      className="space-y-2"
+    >
+      <textarea aria-label="Question" value={front} onChange={(e) => setFront(e.target.value)} rows={2} className={area} />
+      <textarea aria-label="Answer" value={back} onChange={(e) => setBack(e.target.value)} rows={2} className={area} />
+      <div className="flex gap-2">
+        <button disabled={!front.trim() || !back.trim()} className={`${primary} disabled:opacity-40`}>
+          Save
+        </button>
+        <button type="button" onClick={onCancel} className={ghost}>
+          Cancel
+        </button>
+        {onDelete && (
+          <button type="button" onClick={onDelete} className={`${btn} ml-auto text-late`}>
+            Delete
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
 function Settings({ data, setData }: { data: Data; setData: SetData }) {
   const [msg, setMsg] = useState('');
   return (
@@ -550,7 +700,7 @@ function Settings({ data, setData }: { data: Data; setData: SetData }) {
             ))}
           </select>
         </label>
-        <p className="text-sm text-muted">Keys while studying: space shows the answer, then 1 Again, 2 Hard, 3 Good, 4 Easy.</p>
+        <p className="text-sm text-muted">Keys while studying: space shows the answer, then 1 Again, 2 Hard, 3 Good, 4 Easy. U undoes the last answer.</p>
       </section>
       <section className="space-y-3 rounded-xl border border-line bg-card p-5">
         <h2 className="font-semibold">Your data</h2>
